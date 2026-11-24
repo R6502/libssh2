@@ -116,6 +116,9 @@ jobs:
       matrix:
         image: [ubuntu-26.04-arm, macos-latest, windows-2022]
     steps:
+      - uses: $/.github/actions/macos-fix-certs
+        if: ${{ contains(runner.os, 'macos') }}
+
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
         if: ${{ contains(matrix.image, 'windows') }}
         with:
@@ -253,6 +256,7 @@ jobs:
           - { compiler: clang, arch: amd64, crypto: OpenSSL                 , build: 'AM', zlib: 'ON', target: 'distcheck' }
           - { compiler: clang, arch: amd64, crypto: OpenSSL                 , build: 'AM', zlib: 'ON', target: 'maketgz' }
           - { compiler: gcc  , arch: amd64, crypto: OpenSSL-4-no-deprecated , build: 'CM', zlib: 'ON', image: ubuntu-26.04, container: 'podman' }
+          - { compiler: clang, arch: arm64, crypto: OpenSSL-3-from-source   , build: 'CM', zlib: 'ON', image: ubuntu-24.04, container: 'podman' }
           - { compiler: gcc  , arch: amd64, crypto: OpenSSL-111-from-source , build: 'CM', zlib: 'ON', image: ubuntu-26.04 }
           - { compiler: clang, arch: amd64, crypto: wolfSSL-from-source     , build: 'CM', zlib: 'ON', image: ubuntu-26.04, container: 'podman' }
           - { compiler: clang, arch: amd64, crypto: wolfSSL-from-source-prev, build: 'CM', zlib: 'ON', image: ubuntu-26.04 }
@@ -266,18 +270,20 @@ jobs:
       MATRIX_TARGET: '${{ matrix.target }}'
       MATRIX_TEST: '${{ matrix.test }}'
       MATRIX_ZLIB: '${{ matrix.zlib }}'
-      AWSLC_VERSION: 5.8.0
-      AWSLC_SHA256: 04d9aa258641265099a3b1fbd37a21866e942943e16619087bf79c0b6e08f64e
-      BORINGSSL_VERSION: 0.20260929.0
-      BORINGSSL_SHA256: 04da9ba0664e0a7f028e961c38d604f2cc6dac852a84ca0e51dc1fa051d4c8fe
-      LIBRESSL_VERSION: 4.3.3
-      LIBRESSL_SHA256: ff97c432457f349e6ba3d416ab903bc7468f1436f0f32efe5fff808de292c7b8
-      MBEDTLS_VERSION: 3.6.7
-      MBEDTLS_SHA256: a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
+      AWSLC_VERSION: 5.12.0
+      AWSLC_SHA256: 52c7f98ffd296d267cc015ad4653d1ffae399db65b14421da4f5f7efc44becd2
+      BORINGSSL_VERSION: 0.20261020.0
+      BORINGSSL_SHA256: fb43aac7fbd323c9dfa1f45fe92a1c01142433c05b23fe34f61d6ba8b13b642e
+      LIBRESSL_VERSION: 4.4.0
+      LIBRESSL_SHA256: 7d02522ad5070b9adb32eb253ecabce181184a3750cf65abac0675ee908687c1
+      MBEDTLS_VERSION: 3.6.8
+      MBEDTLS_SHA256: bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
       MBEDTLS_VERSION_PREV: 3.1.0
       MBEDTLS_SHA256_PREV: b02df6f68dd1537e115a8497d5c173dc71edc55ad084756e57a30f951b725acd
-      OPENSSL_VERSION: 4.0.3
-      OPENSSL_SHA256: 325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9
+      OPENSSL_VERSION: 4.1.0
+      OPENSSL_SHA256: 50c17baf54cb008f6ce42d50deb4b28050a1aad711636cabd4b241c7e90cc2fd
+      OPENSSL3_VERSION: 3.5.9
+      OPENSSL3_SHA256: 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
       OPENSSL111_VERSION: 1.1.1w
       OPENSSL111_SHA256: cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8
       WOLFSSL_VERSION: 5.9.4
@@ -328,7 +334,7 @@ jobs:
             --location --proto-redir =https "https://github.com/awslabs/aws-lc/archive/refs/tags/v${AWSLC_VERSION}.tar.gz" --output pkg.bin
           sha256sum pkg.bin | tee /dev/stderr | grep -qwF -- "${AWSLC_SHA256}" && tar -xzf pkg.bin && rm -f pkg.bin
           cd "aws-lc-${AWSLC_VERSION}"
-          cmake -B . -G Ninja -DCMAKE_INSTALL_PREFIX="$HOME"/usr -DBUILD_TOOL=OFF -DBUILD_TESTING=OFF
+          cmake -B . -G Ninja -DCMAKE_INSTALL_PREFIX="$HOME"/usr -DBUILD_TOOL=OFF -DBUILD_TESTING=OFF -DBUILD_LIBSSL=OFF
           cmake --build .
           cmake --install .
 
@@ -440,6 +446,26 @@ jobs:
           sha256sum pkg.bin | tee /dev/stderr | grep -qwF -- "${OPENSSL_SHA256}" && tar -xzf pkg.bin && rm -f pkg.bin
           cd "openssl-${OPENSSL_VERSION}"
           ./Configure no-deprecated \
+            no-apps no-docs no-tests no-makedepend \
+            no-comp no-quic no-legacy --prefix="$HOME"/usr
+          make install_sw
+
+      - name: 'cache OpenSSL 3.5'
+        if: ${{ matrix.crypto == 'OpenSSL-3-from-source' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache-openssl3
+        with:
+          path: ~/usr
+          key: ${{ runner.os }}-openssl-${{ env.OPENSSL3_VERSION }}-${{ env.MATRIX_ARCH }}
+
+      - name: 'install OpenSSL 3.5 from source'
+        if: ${{ matrix.crypto == 'OpenSSL-3-from-source' && !steps.cache-openssl3.outputs.cache-hit }}
+        run: |
+          curl --disable --fail --silent --show-error --connect-timeout 15 --max-time 120 --retry 6 --retry-connrefused \
+            --location --proto-redir =https "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL3_VERSION}/openssl-${OPENSSL3_VERSION}.tar.gz" --output pkg.bin
+          sha256sum pkg.bin | tee /dev/stderr | grep -qwF -- "${OPENSSL3_SHA256}" && tar -xzf pkg.bin && rm -f pkg.bin
+          cd "openssl-${OPENSSL3_VERSION}"
+          ./Configure no-asm \
             no-apps no-docs no-tests no-makedepend \
             no-comp no-quic no-legacy --prefix="$HOME"/usr
           make install_sw
@@ -568,9 +594,7 @@ jobs:
         run: cat bld/config.log bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
 
       - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
+        run: echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld/src/libssh2_config.h | sort || true
 
       - name: 'build'
         if: ${{ !matrix.target }}
@@ -701,9 +725,7 @@ jobs:
         run: cat bld/config.log bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
 
       - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
+        run: echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld/src/libssh2_config.h | sort || true
 
       - name: 'build'
         run: |
@@ -735,83 +757,72 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { build: 'AM', platform: 'x86_64', compiler: 'gcc' }
-          - { build: 'CM', platform: 'x86_64', compiler: 'gcc' }
+          - { platform: 'x86_64', compiler: 'gcc' }
     steps:
-      - uses: cygwin/cygwin-install-action@3f0a3f9f988f7e96b8c18098ae05eaec175f5b52 # v6.0.2
+      - uses: cygwin/cygwin-install-action@5a1b0cd107181fa6bb6bf3f90d500f4fb3132f18 # v7.0.0
         with:
           platform: ${{ matrix.platform }}
           work-vol: 'D:'
           # https://cygwin.com/packages/
-          packages: ${{ matrix.build == 'AM' && 'autoconf automake libtool make' || 'cmake ninja' }} gcc-core gcc-g++ binutils libssl-devel zlib-devel
+          packages: autoconf automake libtool make cmake ninja gcc-core gcc-g++ binutils libssl-devel zlib-devel
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: 'autoreconf'
-        if: ${{ matrix.build == 'AM' }}
-        run: autoreconf -fi
+      - name: 'CM configure'
+        timeout-minutes: 2
+        run: |
+          cmake -B bld-cm -G Ninja \
+            -DCMAKE_UNITY_BUILD=ON \
+            -DENABLE_WERROR=ON \
+            -DENABLE_DEBUG_LOGGING=ON \
+            -DCRYPTO_BACKEND=OpenSSL \
+            -DOPENSSL_ROOT_DIR=/usr/lib \
+            -DENABLE_ZLIB_COMPRESSION=ON \
+            -DBUILD_OSSFUZZ=ON \
+            -DRUN_DOCKER_TESTS=OFF \
+            -DRUN_SSHD_TESTS=OFF
 
-      - name: 'configure'
+      - name: 'CM configure log'
+        if: ${{ !cancelled() }}
+        run: cat bld-cm/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+      - name: 'CM libssh2_config.h'
+        run: echo '::group::raw'; cat bld-cm/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld-cm/src/libssh2_config.h | sort || true
+      - name: 'CM build'
+        timeout-minutes: 5
+        run: PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"; cmake --build bld-cm
+      - name: 'CM tests'
+        timeout-minutes: 5
+        run: PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"; cd bld-cm && ctest --parallel 10 -VV --output-on-failure
+      - name: 'CM build examples'
+        run: PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"; cmake --build bld-cm --target libssh2-examples-build
+
+      - name: 'AM autoreconf'
+        run: autoreconf -fi
+      - name: 'AM configure'
         timeout-minutes: 2
         run: |
           PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cmake -B bld -G Ninja \
-              -DCMAKE_UNITY_BUILD=ON \
-              -DENABLE_WERROR=ON \
-              -DENABLE_DEBUG_LOGGING=ON \
-              -DCRYPTO_BACKEND=OpenSSL \
-              -DOPENSSL_ROOT_DIR=/usr/lib \
-              -DENABLE_ZLIB_COMPRESSION=ON \
-              -DBUILD_OSSFUZZ=ON \
-              -DRUN_DOCKER_TESTS=OFF \
-              -DRUN_SSHD_TESTS=OFF
-          else
-            mkdir bld && cd bld
-            ../configure --enable-option-checking=fatal --enable-werror --enable-debug \
-              --with-crypto=openssl \
-              --disable-docker-tests \
-              --disable-dependency-tracking --disable-examples-build
-          fi
+          mkdir bld-am && cd bld-am
+          ../configure --enable-option-checking=fatal --enable-werror --enable-debug \
+            --with-crypto=openssl \
+            --disable-docker-tests \
+            --disable-dependency-tracking --disable-examples-build
 
-      - name: 'configure log'
+      - name: 'AM configure log'
         if: ${{ !cancelled() }}
-        run: cat bld/config.log bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
-
-      - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
-
-      - name: 'build'
+        run: cat bld-am/config.log 2>/dev/null || true
+      - name: 'AM libssh2_config.h'
+        run: echo '::group::raw'; cat bld-am/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld-am/src/libssh2_config.h | sort || true
+      - name: 'AM build'
         timeout-minutes: 5
-        run: |
-          PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cmake --build bld
-          else
-            make -C bld
-          fi
-
-      - name: 'tests'
+        run: PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"; make -C bld-am
+      - name: 'AM tests'
         timeout-minutes: 5
-        run: |
-          PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cd bld && ctest --parallel 10 -VV --output-on-failure
-          else
-            make -C bld check V=1 || { cat bld/tests/*.log; false; }
-          fi
-
-      - name: 'build examples'
-        run: |
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cmake --build bld --target libssh2-examples-build
-          else
-            make -C bld examples
-          fi
+        run: PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"; make -C bld-am check V=1 || { cat bld-am/tests/*.log; false; }
+      - name: 'AM build examples'
+        run: PATH="/usr/bin:$(cygpath ${SYSTEMROOT})/System32"; make -C bld-am examples
 
   build_msys2:
     name: 'msys2'
@@ -934,9 +945,7 @@ jobs:
         run: cat bld/config.log bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
 
       - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
+        run: echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld/src/libssh2_config.h | sort || true
 
       - name: 'build'
         run: |
@@ -1039,9 +1048,7 @@ jobs:
         run: cat bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
 
       - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
+        run: echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld/src/libssh2_config.h | sort || true
 
       - name: 'build'
         run: cmake --build bld --config "${MATRIX_TYPE}" --parallel 5 --target package
@@ -1059,118 +1066,105 @@ jobs:
         run: du -sh .; echo; du -sh -t 250KB ./*; echo; du -h -t 250KB bld
 
   build_macos:
-    name: 'macOS (${{ matrix.build }}, ${{ matrix.crypto.name }})'
+    name: "macOS (${{ matrix.build.name }})"
     runs-on: macos-latest
     timeout-minutes: 10
     env:
       MAKEFLAGS: -j 4
-      MATRIX_BUILD: '${{ matrix.build }}'
-      MATRIX_INSTALL: '${{ matrix.crypto.install }}'
+      MATRIX_INSTALL: '${{ matrix.build.install }}'
     strategy:
       fail-fast: false
       matrix:
-        build: ['AM', 'CM']
-        crypto:
+        build:
           - name: 'Libgcrypt'
             install: libgcrypt
             configure: --with-crypto=libgcrypt --with-libgcrypt-prefix=/opt/homebrew
-            cmake: -DCRYPTO_BACKEND=Libgcrypt
+            generate: -DCRYPTO_BACKEND=Libgcrypt
           - name: 'LibreSSL'
             install: libressl
             configure: --with-crypto=openssl --with-libssl-prefix=/opt/homebrew/opt/libressl
-            cmake: -DCRYPTO_BACKEND=OpenSSL -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/libressl
+            generate: -DCRYPTO_BACKEND=OpenSSL -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/libressl
           - name: 'mbedTLS'
             install: mbedtls@3
             configure: --with-crypto=mbedtls --with-libmbedcrypto-prefix=/opt/homebrew
-            cmake: -DCRYPTO_BACKEND=mbedTLS
+            generate: -DCRYPTO_BACKEND=mbedTLS
           - name: 'OpenSSL 4'
             install: openssl@4
-            configure: --with-crypto=openssl --with-libssl-prefix=/opt/homebrew/opt/openssl@4
-            cmake: -DCRYPTO_BACKEND=OpenSSL -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@4
-          - name: 'OpenSSL 3'
-            install: openssl@3
-            configure: --with-crypto=openssl --with-libssl-prefix=/opt/homebrew/opt/openssl@3 CFLAGS=-std=c90
-            cmake: -DCRYPTO_BACKEND=OpenSSL -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3 -DCMAKE_C_STANDARD=90
+            configure: --with-crypto=openssl --with-libssl-prefix=/opt/homebrew/opt/openssl@4 CFLAGS=-std=c90
+            generate: -DCRYPTO_BACKEND=OpenSSL -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@4 -DCMAKE_C_STANDARD=90
           - name: 'wolfSSL'
             install: wolfssl
             configure: --with-crypto=wolfssl --with-libwolfssl-prefix=/opt/homebrew
-            cmake: -DCRYPTO_BACKEND=wolfSSL
+            generate: -DCRYPTO_BACKEND=wolfSSL
     steps:
+      - uses: $/.github/actions/macos-fix-certs
+
       - name: 'install packages'
         env:
-          INSTALL_PACKAGES: ${{ matrix.build == 'AM' && 'automake libtool' || '' }}
+          INSTALL_PACKAGES: ${{ matrix.build.configure && 'automake libtool' || '' }}
         run: brew install ${INSTALL_PACKAGES} ${MATRIX_INSTALL}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: 'autoreconf'
-        if: ${{ matrix.build == 'AM' }}
-        run: autoreconf -fi
-
-      - name: 'configure'
+      - name: 'CM configure'
         env:
-          MATRIX_CONFIGURE: '${{ matrix.crypto.configure }}'
-          MATRIX_GENERATE: '${{ matrix.crypto.cmake }}'
+          MATRIX_GENERATE: '${{ matrix.build.generate }}'
         run: |
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            if [ "${MATRIX_INSTALL}" = 'mbedtls@3' ]; then
-              export PKG_CONFIG_PATH; PKG_CONFIG_PATH="$(brew --prefix mbedtls@3)"/lib/pkgconfig
-            fi
-            cmake -B bld -G Ninja ${MATRIX_GENERATE} \
-              -DCMAKE_UNITY_BUILD=ON \
-              -DENABLE_WERROR=ON \
-              -DENABLE_DEBUG_LOGGING=ON \
-              -DENABLE_ZLIB_COMPRESSION=ON \
-              -DRUN_DOCKER_TESTS=OFF \
-              -DRUN_SSHD_TESTS=OFF
-          else
-            if [ "${MATRIX_INSTALL}" = 'mbedtls@3' ]; then
-              export CPPFLAGS; CPPFLAGS=-I"$(brew --prefix mbedtls@3)"/include
-              export LDFLAGS; LDFLAGS=-L"$(brew --prefix mbedtls@3)"/lib
-            fi
-            mkdir bld && cd bld
-            ../configure --enable-option-checking=fatal --enable-werror --enable-debug \
-              --with-libz ${MATRIX_CONFIGURE} \
-              --disable-docker-tests \
-              --disable-sshd-tests \
-              --disable-dependency-tracking --disable-examples-build
+          if [ "${MATRIX_INSTALL}" = 'mbedtls@3' ]; then
+            export PKG_CONFIG_PATH; PKG_CONFIG_PATH="$(brew --prefix mbedtls@3)"/lib/pkgconfig
           fi
+          cmake -B bld-cm -G Ninja ${MATRIX_GENERATE} \
+            -DCMAKE_UNITY_BUILD=ON \
+            -DENABLE_WERROR=ON \
+            -DENABLE_DEBUG_LOGGING=ON \
+            -DENABLE_ZLIB_COMPRESSION=ON \
+            -DRUN_DOCKER_TESTS=OFF \
+            -DRUN_SSHD_TESTS=OFF
 
-      - name: 'configure log'
+      - name: 'CM configure log'
         if: ${{ !cancelled() }}
-        run: cat bld/config.log bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
-
-      - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
-
-      - name: 'build'
-        run: |
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cmake --build bld --verbose
-          else
-            make -C bld -j4 V=1
-          fi
-
-      - name: 'tests'
+        run: cat bld-cm/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+      - name: 'CM libssh2_config.h'
+        run: echo '::group::raw'; cat bld-cm/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld-cm/src/libssh2_config.h | sort || true
+      - name: 'CM build'
+        run: cmake --build bld-cm --verbose
+      - name: 'CM tests'
         timeout-minutes: 10
-        run: |
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cd bld && ctest --parallel 8 -VV --output-on-failure
-          else
-            make -C bld check V=1 || { cat bld/tests/*.log; false; }
-          fi
+        run: cd bld-cm && ctest --parallel 8 -VV --output-on-failure
+      - name: 'CM build examples'
+        run: cmake --build bld-cm --verbose --target libssh2-examples-build
 
-      - name: 'build examples'
+      - name: 'AM autoreconf'
+        run: autoreconf -fi
+      - name: 'AM configure'
+        env:
+          MATRIX_CONFIGURE: '${{ matrix.build.configure }}'
         run: |
-          if [ "${MATRIX_BUILD}" = 'CM' ]; then
-            cmake --build bld --verbose --target libssh2-examples-build
-          else
-            make -C bld V=1 examples
+          if [ "${MATRIX_INSTALL}" = 'mbedtls@3' ]; then
+            export CPPFLAGS; CPPFLAGS=-I"$(brew --prefix mbedtls@3)"/include
+            export LDFLAGS; LDFLAGS=-L"$(brew --prefix mbedtls@3)"/lib
           fi
+          mkdir bld-am && cd bld-am
+          ../configure --enable-option-checking=fatal --enable-werror --enable-debug \
+            --with-libz ${MATRIX_CONFIGURE} \
+            --disable-docker-tests \
+            --disable-sshd-tests \
+            --disable-dependency-tracking --disable-examples-build
+
+      - name: 'AM configure log'
+        if: ${{ !cancelled() }}
+        run: cat bld-am/config.log 2>/dev/null || true
+      - name: 'AM libssh2_config.h'
+        run: echo '::group::raw'; cat bld-am/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld-am/src/libssh2_config.h | sort || true
+      - name: 'AM build'
+        run: make -C bld-am -j4 V=1
+      - name: 'AM tests'
+        timeout-minutes: 10
+        run: make -C bld-am check V=1 || { cat bld-am/tests/*.log; false; }
+      - name: 'AM build examples'
+        run: make -C bld-am V=1 examples
 
   cross:
     name: "Cross ${{ matrix.os }} ${{ matrix.version }}, ${{ matrix.build }} ${{ matrix.cc }} ${{ matrix.desc }} ${{ matrix.arch }}"
@@ -1210,7 +1204,7 @@ jobs:
               options: '-DCRYPTO_BACKEND=OpenSSL' }
 
           # https://pkgsrc.se/
-          - { os: 'netbsd'      , version: '10.1' , build: 'CM', arch: 'x86_64', cc: 'gcc'  , desc: 'openssl skiprun',
+          - { os: 'netbsd'      , version: '10.2' , build: 'CM', arch: 'x86_64', cc: 'gcc'  , desc: 'openssl skiprun',
               install: 'cmake ninja-build',
               options: '-DCRYPTO_BACKEND=OpenSSL' }
 
@@ -1220,7 +1214,7 @@ jobs:
 
           # https://openbsd.app/
           # https://www.openbsd.org/faq/faq15.html
-          - { os: 'openbsd'     , version: '7.9'  , build: 'CM', arch: 'x86_64', cc: 'clang', desc: 'libressl skiprun',
+          - { os: 'openbsd'     , version: '8.0'  , build: 'CM', arch: 'x86_64', cc: 'clang', desc: 'libressl skiprun',
               install: 'cmake ninja',
               options: '-DCRYPTO_BACKEND=OpenSSL' }
 
@@ -1231,7 +1225,7 @@ jobs:
           persist-credentials: false
 
       - name: 'setup VM'
-        uses: cross-platform-actions/action@e0b9770014ba65d5e0815f15b74031c3a635f641 # v1.6.0
+        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
         with:
           environment_variables: 'CC CURL_CI CURL_TEST_MIN DO_NOT_TRACK MAKEFLAGS MATRIX_BUILD MATRIX_INSTALL MATRIX_OPTIONS MATRIX_OS'
           operating_system: '${{ matrix.os }}'
@@ -1285,9 +1279,7 @@ jobs:
         run: cat bld/config.log bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
 
       - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
+        run: echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld/src/libssh2_config.h | sort || true
 
       - name: 'build'
         run: |
@@ -1389,9 +1381,7 @@ jobs:
         run: cat bld/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
 
       - name: 'libssh2_config.h'
-        run: |
-          echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'
-          grep -F '#define' bld/src/libssh2_config.h | sort || true
+        run: echo '::group::raw'; cat bld/src/libssh2_config.h || true; echo '::endgroup::'; grep -F '#define' bld/src/libssh2_config.h | sort || true
 
       - name: 'build'
         run: cmake --build bld --config "${MATRIX_TYPE}" --parallel 5

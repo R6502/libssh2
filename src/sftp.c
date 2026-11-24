@@ -2455,8 +2455,11 @@ static int sftp_fstat(LIBSSH2_SFTP_HANDLE *handle,
 
         retcode = ssh2_ntohu32(data + 5);
         SSH2_FREE(session, data);
-        if(retcode == LIBSSH2_FX_OK)
+        if(retcode == LIBSSH2_FX_OK) {
+            if(!setstat)
+                memset(attrs, 0, sizeof(LIBSSH2_SFTP_ATTRIBUTES));
             return 0;
+        }
         else {
             sftp->last_errno = retcode;
             return ssh2_err(session, LIBSSH2_ERROR_SFTP_PROTOCOL,
@@ -3389,14 +3392,14 @@ static int sftp_mkdir(LIBSSH2_SFTP *sftp,
             sftp->mkdir_packet = packet;
             return (int)nwritten;
         }
+        SSH2_FREE(session, packet);
+        sftp->mkdir_packet = NULL;
+
         if((ssize_t)packet_len != nwritten) {
-            SSH2_FREE(session, packet);
             sftp->mkdir_state = ssh2_NB_state_idle;
             return ssh2_err(session, LIBSSH2_ERROR_SOCKET_SEND,
                             "ssh2_channel_write() failed");
         }
-        SSH2_FREE(session, packet);
-        sftp->mkdir_packet = NULL;
         sftp->mkdir_state = ssh2_NB_state_sent;
     }
 
@@ -3833,6 +3836,13 @@ static int sftp_symlink(LIBSSH2_SFTP *sftp,
             return ssh2_err(session, LIBSSH2_ERROR_SFTP_PROTOCOL,
                             "SFTP Protocol Error");
         }
+    }
+
+    /* SYMLINK is answered with a STATUS only, and 'target' is input then */
+    if(link_type == LIBSSH2_SFTP_SYMLINK) {
+        SSH2_FREE(session, data);
+        return ssh2_err(session, LIBSSH2_ERROR_SFTP_PROTOCOL,
+                        "SFTP Protocol Error (unexpected SYMLINK reply)");
     }
 
     /* look for at least one link */
